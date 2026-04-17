@@ -2,6 +2,7 @@ const express = require('express');
 const { protect } = require('../middleware/auth');
 const Appointment = require('../models/Appointment');
 const TimeSlot = require('../models/TimeSlot');
+const { sendAppointmentConfirmation } = require('../services/emailService');
 
 const router = express.Router();
 
@@ -115,15 +116,18 @@ router.put('/:id', protect, async (req, res) => {
     console.log('🔄 Updating appointment:', req.params.id);
     console.log('📊 Update data:', req.body);
     console.log('👤 User role:', req.user.role);
-    
+
     const appointment = await Appointment.findById(req.params.id)
       .populate('service')
-      .populate('user', 'name email');
+      .populate('user', 'name email')
+      .populate('timeSlot');
     
     if (!appointment) {
       console.log('❌ Appointment not found');
       return res.status(404).json({ message: 'Appointment not found' });
     }
+
+    const statusChangedToConfirmed = req.body.status === 'confirmed' && appointment.status !== 'confirmed';
 
     // Authorization checks
     if (req.user.role === 'provider') {
@@ -173,7 +177,35 @@ router.put('/:id', protect, async (req, res) => {
       req.params.id,
       updateData,
       { new: true, runValidators: true }
-    ).populate('service').populate('user', 'name email');
+    )
+      .populate({
+        path: 'service',
+        populate: { path: 'provider', select: 'name email' }
+      })
+      .populate('user', 'name email')
+      .populate('timeSlot');
+
+    if (
+      statusChangedToConfirmed &&
+      updatedAppointment &&
+      updatedAppointment.user &&
+      updatedAppointment.user.email
+    ) {
+      try {
+        const providerName = updatedAppointment.service && updatedAppointment.service.provider
+          ? updatedAppointment.service.provider.name || 'Service Provider'
+          : 'Service Provider';
+        const serviceName = updatedAppointment.service ? updatedAppointment.service.name : 'Service';
+        await sendAppointmentConfirmation(
+          updatedAppointment.toObject(),
+          updatedAppointment.user.email,
+          providerName,
+          serviceName
+        );
+      } catch (emailError) {
+        console.error('Error sending confirmation email:', emailError);
+      }
+    }
 
     console.log('✅ Appointment updated successfully');
     res.json({
